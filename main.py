@@ -107,6 +107,7 @@ async def process_pdf(
     angle: int = Form(0, ge=0, le=270, multiple_of=90, description="Legacy alias for rotation."),
     watermark_opacity: int = Form(50, ge=0, le=100, description="Watermark opacity as a percentage from 0 to 100."),
     watermark_position: str = Form("diagonal", description="Watermark placement: diagonal, center, top, or bottom."),
+    compression_level: str = Form("medium", description="Image compression strength: low, medium, or high."),
 ):
     local_input_paths = []
     output_path = None
@@ -122,6 +123,16 @@ async def process_pdf(
             .replace(" ", "_")
             .replace(".py", "")
         )
+        compression_level = compression_level.strip().lower()
+        if tool in ("compress", "compress_pdf") and compression_level not in (
+            "low",
+            "medium",
+            "high",
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="compression_level must be low, medium, or high.",
+            )
         unique_suffix = uuid.uuid4().hex[:6]
 
         form_data = await request.form()
@@ -219,7 +230,13 @@ async def process_pdf(
         elif tool in ["split", "split_pdf"]:
             output_path = await run_split(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, extra_param)
         elif tool in ["compress", "compress_pdf"]:
-            output_path = await run_compress(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            output_path = await run_compress(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                compression_level,
+            )
         elif tool in ["rotate", "rotate_pdf"]:
             output_path = await run_rotate(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, rotation_degrees)
         elif tool in ["organize", "organize_pdf"]:
@@ -306,12 +323,18 @@ async def process_pdf(
         res = supabase.storage.from_(BUCKET_NAME.strip()).get_public_url(storage_key)
         public_url = res.get("publicUrl") if isinstance(res, dict) else str(res)
 
-        return {
+        response_data: dict[str, str | int] = {
             "status": "success",
             "tool": tool_name,
             "download_url": public_url,
             "download_name": output_filename,
         }
+        if tool in ("compress", "compress_pdf"):
+            response_data["original_size_bytes"] = os.path.getsize(
+                local_input_paths[0]
+            )
+            response_data["compressed_size_bytes"] = len(file_bytes)
+        return response_data
 
     except HTTPException:
         raise
