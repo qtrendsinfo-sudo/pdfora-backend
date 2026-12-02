@@ -1,2 +1,11 @@
 libreoffice-impress
 wkhtmltopdf
+ghostscript
+icc-profiles-free
+tesseract-ocr
+tesseract-ocr-eng
+tesseract-ocr-spa
+tesseract-ocr-fra
+tesseract-ocr-deu
+tesseract-ocr-ita
+tesseract-ocr-por

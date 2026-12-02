@@ -35,7 +35,7 @@ from tools.unlock_pdf import run_unlock_pdf
 from tools.protect_pdf import run_protect_pdf
 from tools.repair_pdf import run_repair_pdf
 from tools.sign_pdf import run_sign_pdf
-from tools.pdf_to_pdfa import run_pdf_to_pdfa
+from tools.pdf_to_pdfa import normalize_pdfa_conformance, run_pdf_to_pdfa
 from tools.compare_pdf import run_compare_pdf
 from tools.crop_pdf import run_crop_pdf
 from tools.redact_pdf import run_redact_pdf
@@ -82,6 +82,24 @@ def _storage_object_key(display_name: str) -> str:
     safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem)
     safe_stem = re.sub(r"_+", "_", safe_stem).strip("_-")[:80].rstrip("_-")
     return f"{safe_stem or 'document'}_{uuid.uuid4().hex}"
+
+
+def _parse_tool_options(extra_param: str | None, tool_label: str) -> dict:
+    if not extra_param:
+        return {}
+    try:
+        options = json.loads(extra_param)
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{tool_label} options must be a JSON object.",
+        )
+    if not isinstance(options, dict):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{tool_label} options must be a JSON object.",
+        )
+    return options
 
 
 SUPABASE_URL = "https://pemlhozebqbnteryhyvs.supabase.co"
@@ -295,7 +313,34 @@ async def process_pdf(
         elif tool == "edit_pdf":
             output_path = await run_edit_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, extra_param)
         elif tool in ["ocr_pdf", "ocr"]:
-            output_path = await run_ocr_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            ocr_options = _parse_tool_options(extra_param, "OCR PDF")
+            language = ocr_options.get("language", "eng")
+            page_range = ocr_options.get("page_range", "")
+            if not isinstance(language, str) or language not in (
+                "eng",
+                "spa",
+                "fra",
+                "deu",
+                "ita",
+                "por",
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Unsupported OCR language.",
+                )
+            if not isinstance(page_range, str):
+                raise HTTPException(
+                    status_code=422,
+                    detail="OCR page_range must be a string.",
+                )
+            output_path = await run_ocr_pdf(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                language=language,
+                page_range=page_range,
+            )
         elif tool == "watermark_pdf":
             output_path = await run_watermark_pdf(
                 local_input_paths,
@@ -314,11 +359,43 @@ async def process_pdf(
         elif tool == "protect_pdf":
             output_path = await run_protect_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, extra_param)
         elif tool == "repair_pdf":
-            output_path = await run_repair_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            repair_options = _parse_tool_options(extra_param, "Repair PDF")
+            strategy = repair_options.get("strategy", "recover_pages")
+            if not isinstance(strategy, str) or strategy not in (
+                "rebuild",
+                "recover_pages",
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Repair strategy must be rebuild or recover_pages.",
+                )
+            output_path = await run_repair_pdf(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                strategy=strategy,
+            )
         elif tool == "sign_pdf":
             output_path = await run_sign_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, extra_param)
         elif tool == "pdf_to_pdfa":
-            output_path = await run_pdf_to_pdfa(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            pdfa_options = _parse_tool_options(extra_param, "PDF to PDF/A")
+            try:
+                conformance = normalize_pdfa_conformance(
+                    pdfa_options.get("conformance", "PDF/A-2b")
+                )
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=422,
+                    detail=str(error),
+                ) from error
+            output_path = await run_pdf_to_pdfa(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                conformance=conformance,
+            )
         elif tool == "compare_pdf":
             output_path = await run_compare_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
         elif tool == "crop_pdf":
