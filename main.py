@@ -397,7 +397,20 @@ async def process_pdf(
                 conformance=conformance,
             )
         elif tool == "compare_pdf":
-            output_path = await run_compare_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            compare_options = _parse_tool_options(extra_param, "Compare PDF")
+            comparison_mode = compare_options.get("mode", "text")
+            if comparison_mode not in ("text", "visual"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Comparison mode must be text or visual.",
+                )
+            output_path = await run_compare_pdf(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                extra_param,
+            )
         elif tool == "crop_pdf":
             output_path = await run_crop_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix, extra_param)
         elif tool == "redact_pdf":
