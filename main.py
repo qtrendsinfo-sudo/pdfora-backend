@@ -254,7 +254,38 @@ async def process_pdf(
         elif tool == "excel_to_pdf":
             output_path = await run_excel_to_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
         elif tool == "pdf_to_ppt":
-            output_path = await run_pdf_to_ppt(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
+            try:
+                ppt_options = json.loads(extra_param) if extra_param else {}
+            except json.JSONDecodeError:
+                raise HTTPException(
+                    status_code=422,
+                    detail="PDF to PPT options must be a JSON object.",
+                )
+            if not isinstance(ppt_options, dict):
+                raise HTTPException(
+                    status_code=422,
+                    detail="PDF to PPT options must be a JSON object.",
+                )
+            aspect_ratio = ppt_options.get("aspect_ratio", "16:9")
+            page_range = ppt_options.get("page_range", "")
+            if aspect_ratio not in ("16:9", "4:3"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="aspect_ratio must be 16:9 or 4:3.",
+                )
+            if not isinstance(page_range, str):
+                raise HTTPException(
+                    status_code=422,
+                    detail="page_range must be a string.",
+                )
+            output_path = await run_pdf_to_ppt(
+                local_input_paths,
+                TEMP_DIR,
+                orig_filename,
+                unique_suffix,
+                aspect_ratio=aspect_ratio,
+                page_range=page_range,
+            )
         elif tool == "ppt_to_pdf":
             output_path = await run_ppt_to_pdf(local_input_paths, TEMP_DIR, orig_filename, unique_suffix)
         elif tool in ["pdf_to_jpg", "pdf_to_image"]:
