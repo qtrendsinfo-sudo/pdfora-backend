@@ -1,6 +1,8 @@
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from typing import List
 import os
 import re
@@ -55,6 +57,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition", "X-Original-Size-Bytes"],
 )
 
 class RotationOptions(BaseModel):
@@ -82,6 +85,15 @@ def _storage_object_key(display_name: str) -> str:
     safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem)
     safe_stem = re.sub(r"_+", "_", safe_stem).strip("_-")[:80].rstrip("_-")
     return f"{safe_stem or 'document'}_{uuid.uuid4().hex}"
+
+
+def _cleanup_temporary_output(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as cleanup_error:
+        print(f"Could not remove temporary output {path}: {cleanup_error}")
 
 
 def _parse_tool_options(extra_param: str | None, tool_label: str) -> dict:
@@ -114,6 +126,12 @@ os.makedirs(TEMP_DIR, exist_ok=True)
 @app.get("/")
 def home():
     return {"status": "PDFora Backend Router Active", "tools_count": 30}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
 
 @app.post("/api/process-pdf")
 async def process_pdf(
@@ -156,6 +174,15 @@ async def process_pdf(
         form_data = await request.form()
         raw_rotation = form_data.get("rotation", "0")
         raw_angle = form_data.get("angle", "0")
+        raw_response_mode = form_data.get("response_mode", "stored")
+        if not isinstance(raw_response_mode, str) or raw_response_mode not in (
+            "stored",
+            "direct",
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="response_mode must be stored or direct.",
+            )
         if not isinstance(raw_rotation, str) or not isinstance(raw_angle, str):
             raise HTTPException(status_code=422, detail="rotation and angle must be form text values.")
         rotation_options = RotationOptions(
@@ -427,12 +454,28 @@ async def process_pdf(
         if not output_path or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
             raise RuntimeError(f"{tool_name} did not produce a non-empty output file.")
 
-        # Supabase Upload Logic
         output_filename = os.path.basename(output_path)
+        mime_type = mimetypes.guess_type(output_filename)[0] or "application/octet-stream"
+        if raw_response_mode == "direct":
+            response_headers = {}
+            if tool in ("compress", "compress_pdf"):
+                response_headers["X-Original-Size-Bytes"] = str(
+                    os.path.getsize(local_input_paths[0])
+                )
+            response = FileResponse(
+                path=output_path,
+                filename=output_filename,
+                media_type=mime_type,
+                headers=response_headers,
+                background=BackgroundTask(_cleanup_temporary_output, output_path),
+            )
+            output_path = None
+            return response
+
+        # Supabase Storage response for existing native clients.
         with open(output_path, "rb") as f:
             file_bytes = f.read()
 
-        mime_type = mimetypes.guess_type(output_filename)[0] or "application/octet-stream"
         storage_key = _storage_object_key(output_filename)
 
         supabase.storage.from_(BUCKET_NAME.strip()).upload(
